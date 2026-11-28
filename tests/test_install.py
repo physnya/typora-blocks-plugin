@@ -29,6 +29,7 @@ class InstallTests(unittest.TestCase):
 
     def fresh_bundle(self, release):
         self.index.parent.mkdir(parents=True, exist_ok=True)
+        (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": release}))
         self.original = f'<html><head><script src="./appsrc/main.js"></script><!-- {release} --></head><body></body></html>'
         self.index.write_text(self.original)
 
@@ -37,7 +38,7 @@ class InstallTests(unittest.TestCase):
         before = {p: p.stat().st_mtime_ns for p in self.app.rglob("*")}
         self.assertFalse(installer.repair(self.app, self.runtime))
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.app.rglob("*")})
-        self.assertEqual(self.index.read_text().count(installer.HOOK), 1)
+        self.assertEqual(len(installer.HOOK_PATTERN.findall(self.index.read_text())), 1)
 
     def test_full_official_bundle_replacement(self):
         installer.repair(self.app, self.runtime)
@@ -46,7 +47,7 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(self.app.exists())
         self.fresh_bundle("release-two-with-upstream-changes")
         self.assertTrue(installer.repair(self.app, self.runtime))
-        self.assertEqual(self.index.read_text().replace(installer.HOOK, ""), self.original)
+        self.assertEqual(installer.without_loader(self.index.read_text()), self.original)
         self.assertEqual(self.index.with_name("index.html.before-plume-blocks").read_text(), self.original)
         self.assertEqual((self.index.parent / "plume-blocks/plume-blocks.js").read_bytes(), (ROOT / "plume-blocks.js").read_bytes())
 
@@ -55,6 +56,34 @@ class InstallTests(unittest.TestCase):
         self.fresh_bundle("release-two")
         installer.repair(self.app, self.runtime)
         self.assertEqual(self.index.with_name("index.html.before-plume-blocks").read_text(), self.original)
+
+    def test_legacy_loader_is_upgraded_without_losing_upstream_html(self):
+        legacy = ('\t<!-- plume-blocks:start -->\n'
+                  '\t<script src="./plume-blocks/plume-blocks.js" defer></script>\n'
+                  '\t<!-- plume-blocks:end -->\n')
+        self.index.write_text(self.original.replace('</head>', legacy + '</head>'))
+        self.assertTrue(installer.repair(self.app, self.runtime))
+        self.assertIn('plume-blocks.js?v=', self.index.read_text())
+        self.assertEqual(installer.without_loader(self.index.read_text()), self.original)
+        self.assertEqual(self.index.with_name("index.html.before-plume-blocks").read_text(), self.original)
+        installer.remove_loader(self.app)
+        self.assertEqual(self.index.read_text(), self.original)
+
+    def test_plugin_and_typora_updates_change_the_script_url(self):
+        installer.repair(self.app, self.runtime)
+        previous = self.index.read_text()
+        for file, data in [
+            (self.runtime / "VERSION", b"0.3.4\n"),
+            (self.runtime / "plume-blocks.js", b"// new plugin\n"),
+            (self.app / "Contents/Info.plist", plistlib.dumps({"CFBundleVersion": "7793"})),
+        ]:
+            file.write_bytes(data)
+            self.assertTrue(installer.repair(self.app, self.runtime))
+            current = self.index.read_text()
+            self.assertNotEqual(current, previous)
+            self.assertEqual(installer.without_loader(current), self.original)
+            previous = current
+        self.assertFalse(installer.repair(self.app, self.runtime))
 
     def test_missing_or_changed_plugin_is_restored(self):
         installer.repair(self.app, self.runtime)

@@ -1,20 +1,32 @@
 #!/usr/bin/env python3
 """Install Plume Blocks and its per-user automatic repair agent on macOS."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
 LABEL = "local.typora.plume-blocks"
-HOOK = ('\t<!-- plume-blocks:start -->\n'
-        '\t<script src="./plume-blocks/plume-blocks.js" defer></script>\n'
-        '\t<!-- plume-blocks:end -->\n')
+HOOK_PATTERN = re.compile(
+    r'\t<!-- plume-blocks:start -->\n'
+    r'\t<script src="\./plume-blocks/plume-blocks\.js(?:\?v=[0-9a-f]{16})?" defer></script>\n'
+    r'\t<!-- plume-blocks:end -->\n')
 RUNTIME = Path.home() / "Library/Application Support/TyporaPlumeBlocks"
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
+
+
+def without_loader(text):
+    if '<!-- plume-blocks:start -->' not in text and '<!-- plume-blocks:end -->' not in text:
+        return text
+    if (text.count('<!-- plume-blocks:start -->') != 1 or
+            text.count('<!-- plume-blocks:end -->') != 1 or len(HOOK_PATTERN.findall(text)) != 1):
+        raise RuntimeError("Plugin loader has changed; inspect index.html before modifying it.")
+    return HOOK_PATTERN.sub("", text, count=1)
 
 
 def write_changed(path, data):
@@ -43,18 +55,26 @@ def repair(app, source):
     text = original.decode("utf-8")
     if './appsrc/main.js' not in text or '</head>' not in text:
         raise RuntimeError("Unsupported Typora layout; index.html was not modified.")
-    if ('<!-- plume-blocks:start -->' in text or '<!-- plume-blocks:end -->' in text) and text.count(HOOK) != 1:
-        raise RuntimeError("Plugin loader has changed; inspect index.html before repair.")
+    clean = without_loader(text)
+    # Change the resource URL when either the plugin or Typora is updated, so
+    # new WebKit windows cannot reuse a cached script from the previous install.
+    script = (source / "plume-blocks.js").read_bytes()
+    revision = hashlib.sha256(script + (source / "VERSION").read_bytes() +
+                              (app / "Contents/Info.plist").read_bytes()).hexdigest()[:16]
+    hook = ('\t<!-- plume-blocks:start -->\n'
+            f'\t<script src="./plume-blocks/plume-blocks.js?v={revision}" defer></script>\n'
+            '\t<!-- plume-blocks:end -->\n')
     destination = resources / "plume-blocks"
     changed = False
     for name in ("plume-blocks.js", "VERSION"):
         changed = write_changed(destination / name, (source / name).read_bytes()) or changed
-    if HOOK not in text:
+    patched = clean.replace('</head>', hook + '</head>', 1)
+    if patched != text:
         # Back up this release's HTML, never restore an older Typora release.
-        write_changed(index.with_name("index.html.before-plume-blocks"), original)
+        write_changed(index.with_name("index.html.before-plume-blocks"), clean.encode("utf-8"))
         if index.read_bytes() != original:
             raise RuntimeError("Typora changed during repair; the next run will retry.")
-        write_changed(index, text.replace('</head>', HOOK + '</head>', 1).encode("utf-8"))
+        write_changed(index, patched.encode("utf-8"))
         changed = True
     return changed
 
@@ -84,9 +104,7 @@ def remove_loader(app):
     if not index.exists():
         return
     text = index.read_text()
-    if ('<!-- plume-blocks:start -->' in text or '<!-- plume-blocks:end -->' in text) and text.count(HOOK) != 1:
-        raise RuntimeError("Plugin loader has changed; inspect index.html before uninstalling.")
-    write_changed(index, text.replace(HOOK, "").encode("utf-8"))
+    write_changed(index, without_loader(text).encode("utf-8"))
 
 
 def main():

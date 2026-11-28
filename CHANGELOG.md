@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.3
+
+- Verify compatibility with macOS Typora 1.14.18 (build 7793), including native
+  Tip/window previews and the real editor parser and selection API.
+- Version the loader URL using the plugin content, plugin version, and Typora
+  bundle metadata so new windows request the current script after either update.
+- Migrate existing unversioned loaders while preserving upstream HTML and keeping
+  automatic repair and uninstall idempotent.
+- Add an integration test against the installed editor, plus upgrade tests.
+- Document the post-update first-window race: windows opened before repair must
+  be saved and reopened; repair does not reload or discard unsaved documents.
+
 ## 0.3.2
 
 - Fix blockquotes appearing as plain paragraphs inside container previews when
